@@ -7,6 +7,7 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
+    "gmail:token": "node scripts/generate-gmail-token.js",
     "test": "node --test"
   },
   "dependencies": {
@@ -17,6 +18,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.1.0",
     "express-validator": "^7.2.1",
+    "googleapis": "^191.0.0",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.12.2",

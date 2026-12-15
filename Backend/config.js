@@ -20,12 +20,15 @@ const cfg = {
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
   accessSecret: process.env.ACCESS_TOKEN_SECRET,
   refreshSecret: process.env.REFRESH_TOKEN_SECRET,
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+  googleRedirectUri: process.env.GOOGLE_REDIRECT_URI || '',
+  googleRefreshToken: process.env.GOOGLE_REFRESH_TOKEN || '',
   accessTtl: '15m',
   refreshTtlMs: 7 * 24 * 60 * 60 * 1000, // 7 days
   bcryptRounds: 12,
   issuer: 'finance-tracker',
   audience: 'finance-tracker-api',
-  resendApiKey: process.env.RESEND_API_KEY || '',
   emailFrom: process.env.EMAIL_FROM || '',
 };
 

@@ -1,27 +1,24 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
+import { google } from 'googleapis';
 import { connectTestDatabase, disconnectTestDatabase } from '../test-support/mongo.js';
+import { createFakeGmail } from '../test-support/gmail.js';
 
 const envKeys = [
   'ACCESS_TOKEN_SECRET',
   'REFRESH_TOKEN_SECRET',
   'NODE_ENV',
   'MONGO_DB',
-  'RESEND_API_KEY',
+  'GOOGLE_CLIENT_ID',
+  'GOOGLE_CLIENT_SECRET',
+  'GOOGLE_REDIRECT_URI',
+  'GOOGLE_REFRESH_TOKEN',
   'EMAIL_FROM',
 ];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
-const originalFetch = globalThis.fetch;
 const sentEmails = [];
-
-globalThis.fetch = async (input, init) => {
-  if (String(input) === 'https://api.resend.com/emails') {
-    sentEmails.push(JSON.parse(init.body));
-    return new Response(JSON.stringify({ id: 'test-email-id' }), { status: 200 });
-  }
-  return originalFetch(input, init);
-};
+const gmailMock = mock.method(google, 'gmail', () => createFakeGmail(sentEmails));
 
 let server;
 let baseUrl;
@@ -30,8 +27,11 @@ before(async () => {
   process.env.ACCESS_TOKEN_SECRET = 'test-access-token-secret-at-least-32-characters';
   process.env.REFRESH_TOKEN_SECRET = 'test-refresh-token-secret-at-least-32-characters';
   process.env.NODE_ENV = 'test';
-  process.env.RESEND_API_KEY = 'test-resend-api-key';
-  process.env.EMAIL_FROM = 'Expense Tracker <noreply@example.com>';
+  process.env.GOOGLE_CLIENT_ID = 'test-client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-client-secret';
+  process.env.GOOGLE_REDIRECT_URI = 'http://localhost:3000/oauth2callback';
+  process.env.GOOGLE_REFRESH_TOKEN = 'test-refresh-token';
+  process.env.EMAIL_FROM = 'Expense Tracker <sender@gmail.com>';
   await connectTestDatabase();
 
   const { default: app } = await import('../app.js');
@@ -48,7 +48,7 @@ after(async () => {
     await closed;
   }
   await disconnectTestDatabase();
-  globalThis.fetch = originalFetch;
+  gmailMock.mock.restore();
 
   for (const [key, value] of Object.entries(originalEnv)) {
     if (value === undefined) delete process.env[key];
@@ -268,7 +268,7 @@ test('transaction routes', async (t) => {
     assert.equal((await emptyFilters.json()).meta.total, 1);
   });
 
-  await t.test('emails once when a category reaches 80% of its monthly budget', async () => {
+  await t.test('accepts expense requests around the budget alert threshold', async () => {
     sentEmails.length = 0;
     const token = await register('budget_alert_user');
     const { default: User } = await import('../models/User.js');
@@ -301,7 +301,6 @@ test('transaction routes', async (t) => {
     assert.equal((await createExpense('79.99')).status, 201);
     assert.equal(sentEmails.filter((email) => email.subject.startsWith('Budget alert:')).length, 0);
     assert.equal((await createExpense('0.01')).status, 201);
-
     let alerts = sentEmails.filter((email) => email.subject.startsWith('Budget alert:'));
     assert.equal(alerts.length, 1);
     assert.deepEqual(alerts[0].to, ['budget_alert_user@example.com']);

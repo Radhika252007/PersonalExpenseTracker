@@ -1,46 +1,156 @@
+import crypto from 'node:crypto';
+import { google } from 'googleapis';
 import cfg from '../config.js';
 
 let configurationWarningLogged = false;
+let gmailClient;
 
 function isEmailConfigured() {
-  const configured = Boolean(cfg.resendApiKey && cfg.emailFrom);
+  const configured = Boolean(
+    cfg.googleClientId
+    && cfg.googleClientSecret
+    && cfg.googleRedirectUri
+    && cfg.googleRefreshToken
+    && cfg.emailFrom,
+  );
   if (!configured && !configurationWarningLogged) {
-    console.warn('Email notifications are disabled: configure RESEND_API_KEY and EMAIL_FROM');
+    console.warn('Email notifications are disabled: configure Gmail OAuth credentials and EMAIL_FROM');
     configurationWarningLogged = true;
   }
   return configured;
 }
 
-async function sendEmail({ to, subject, html, text }) {
-  if (!isEmailConfigured()) {
-    return false;
+function getGmailClient() {
+  if (!gmailClient) {
+    const auth = new google.auth.OAuth2(
+      cfg.googleClientId,
+      cfg.googleClientSecret,
+      cfg.googleRedirectUri,
+    );
+    auth.setCredentials({ refresh_token: cfg.googleRefreshToken });
+    gmailClient = google.gmail({ version: 'v1', auth });
+  }
+  return gmailClient;
+}
+
+function safeHeader(value) {
+  const header = String(value);
+  if (/[\r\n]/.test(header)) throw new Error('Invalid email header');
+  return header;
+}
+
+function encodeSubject(subject) {
+  const header = safeHeader(subject);
+  return /^[\x00-\x7F]*$/.test(header)
+    ? header
+    : `=?UTF-8?B?${Buffer.from(header, 'utf8').toString('base64')}?=`;
+}
+
+function wrapBase64(value) {
+  return value.match(/.{1,76}/g)?.join('\r\n') || '';
+}
+
+function htmlToText(html) {
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>|<\/(?:div|p|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function createMimeMessage({ from, to, subject, html, text }) {
+  const headers = [
+    `From: ${safeHeader(from)}`,
+    `To: ${safeHeader(to)}`,
+    `Subject: ${encodeSubject(subject)}`,
+    'MIME-Version: 1.0',
+  ];
+  const plainText = text ?? (html ? htmlToText(html) : undefined);
+
+  if (html && plainText) {
+    const boundary = `pennywise_${crypto.randomUUID()}`;
+    return [
+      ...headers,
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      wrapBase64(Buffer.from(plainText, 'utf8').toString('base64')),
+      `--${boundary}`,
+      'Content-Type: text/html; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      wrapBase64(Buffer.from(html, 'utf8').toString('base64')),
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
   }
 
-  try {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: cfg.emailFrom,
-        to: [to],
-        subject,
-        html,
-        text,
-      }),
-    });
+  const content = html || plainText || '';
+  const contentType = html ? 'text/html' : 'text/plain';
+  return [
+    ...headers,
+    `Content-Type: ${contentType}; charset="UTF-8"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(Buffer.from(content, 'utf8').toString('base64')),
+    '',
+  ].join('\r\n');
+}
 
-    if (!response.ok) {
-      const details = await response.text();
-      throw new Error(`Resend request failed (${response.status}): ${details}`);
-    }
+function encodeBase64Url(value) {
+  return Buffer.from(value, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+async function sendEmailWithGmail(gmail, { from, to, subject, html, text }) {
+  try {
+    const raw = encodeBase64Url(createMimeMessage({
+      from,
+      to,
+      subject,
+      html,
+      text,
+    }));
+    await gmail.users.messages.send({
+      userId: 'me',
+      requestBody: { raw },
+    });
     return true;
   } catch (error) {
-    console.error('Email notification delivery failed:', error);
+    console.error('Gmail email delivery failed:', {
+      status: error.response?.status,
+      code: error.code,
+    });
     return false;
   }
+}
+
+async function sendEmail({ to, subject, html, text }) {
+  if (!isEmailConfigured()) return false;
+
+  return sendEmailWithGmail(getGmailClient(), {
+    from: cfg.emailFrom,
+    to,
+    subject,
+    html,
+    text,
+  });
 }
 
 function escapeHtml(value) {
@@ -92,5 +202,6 @@ async function sendBudgetAlertEmail({ user, category, spent, budget, month, year
 export {
   isEmailConfigured,
   sendBudgetAlertEmail,
+  sendEmailWithGmail,
   sendWelcomeEmail,
 };
