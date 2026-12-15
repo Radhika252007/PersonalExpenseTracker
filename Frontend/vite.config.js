@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: 'https://personalexpensetracker-tmzl.onrender.com/api',
         changeOrigin: true,
       },
     },
